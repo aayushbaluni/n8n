@@ -24,6 +24,7 @@ const message = useMessage();
 
 const savingForm = ref<boolean>(false);
 const roleMappingRuleEditorRef = ref<InstanceType<typeof RoleMappingRuleEditor> | null>(null);
+const isOverrideActive = computed(() => ssoStore.ssoManagedByEnv);
 
 const discoveryEndpoint = ref('');
 const clientId = ref('');
@@ -32,10 +33,14 @@ const clientSecret = ref('');
 const showUserRoleProvisioningDialog = ref(false);
 
 const {
+	roleAssignment,
+	mappingMethod,
 	formValue: userRoleProvisioning,
 	isUserRoleProvisioningChanged,
 	saveProvisioningConfig,
-	shouldPromptUserToConfirmUserRoleProvisioningChange,
+	roleAssignmentTransition,
+	storedHasProjectRoles,
+	revertRoleAssignment,
 } = useUserRoleProvisioningForm(SupportedProtocols.OIDC);
 
 type PromptType = 'login' | 'none' | 'consent' | 'select_account' | 'create';
@@ -111,13 +116,7 @@ const cannotSaveOidcSettings = computed(() => {
 });
 
 async function onOidcSettingsSave(provisioningChangesConfirmed: boolean = false) {
-	if (
-		!provisioningChangesConfirmed &&
-		shouldPromptUserToConfirmUserRoleProvisioningChange({
-			currentLoginEnabled: !!ssoStore.oidcConfig?.loginEnabled,
-			loginEnabledFormValue: ssoStore.isOidcLoginEnabled,
-		})
-	) {
+	if (!provisioningChangesConfirmed && roleAssignmentTransition.value !== 'none') {
 		showUserRoleProvisioningDialog.value = true;
 		return;
 	}
@@ -173,6 +172,10 @@ async function onOidcSettingsSave(provisioningChangesConfirmed: boolean = false)
 		clientSecret.value = newConfig.clientSecret;
 
 		sendTrackingEvent(newConfig);
+		toast.showMessage({
+			title: i18n.baseText('settings.sso.settings.save.success'),
+			type: 'success',
+		});
 	} catch (error) {
 		toast.showError(error, i18n.baseText('settings.sso.settings.save.error_oidc'));
 		return;
@@ -211,7 +214,9 @@ const onTest = async () => {
 	}
 };
 
-const hasUnsavedChanges = computed(() => !cannotSaveOidcSettings.value && !savingForm.value);
+const hasUnsavedChanges = computed(
+	() => !cannotSaveOidcSettings.value && !savingForm.value && !isOverrideActive.value,
+);
 
 defineExpose({ hasUnsavedChanges, onSave: onOidcSettingsSave });
 
@@ -221,7 +226,7 @@ onMounted(async () => {
 </script>
 <template>
 	<div>
-		<div :class="$style.card">
+		<div :class="[$style.card, $style.firstCard]">
 			<slot name="protocol-select" />
 			<div :class="$style.group">
 				<label>Redirect URL</label>
@@ -236,6 +241,7 @@ onMounted(async () => {
 				<label>Discovery Endpoint</label>
 				<N8nInput
 					:model-value="discoveryEndpoint"
+					:disabled="isOverrideActive"
 					type="text"
 					data-test-id="oidc-discovery-endpoint"
 					placeholder="https://accounts.google.com/.well-known/openid-configuration"
@@ -247,6 +253,7 @@ onMounted(async () => {
 				<label>Client ID</label>
 				<N8nInput
 					:model-value="clientId"
+					:disabled="isOverrideActive"
 					type="text"
 					data-test-id="oidc-client-id"
 					@update:model-value="(v: string) => (clientId = v)"
@@ -259,6 +266,7 @@ onMounted(async () => {
 				<label>Client Secret</label>
 				<N8nInput
 					:model-value="clientSecret"
+					:disabled="isOverrideActive"
 					type="password"
 					data-test-id="oidc-client-secret"
 					@update:model-value="(v: string) => (clientSecret = v)"
@@ -272,6 +280,7 @@ onMounted(async () => {
 				<label>Prompt</label>
 				<N8nSelect
 					:model-value="prompt"
+					:disabled="isOverrideActive"
 					data-test-id="oidc-prompt"
 					@update:model-value="handlePromptChange"
 				>
@@ -287,24 +296,35 @@ onMounted(async () => {
 			</div>
 		</div>
 		<div :class="$style.card">
-			<UserRoleProvisioningDropdown v-model="userRoleProvisioning" auth-protocol="oidc" />
+			<UserRoleProvisioningDropdown
+				v-model:role-assignment="roleAssignment"
+				v-model:mapping-method="mappingMethod"
+				v-model:legacy-value="userRoleProvisioning"
+				auth-protocol="oidc"
+				:disabled="isOverrideActive"
+			/>
 			<RoleMappingRuleEditor
-				v-if="userRoleProvisioning === 'expression_based'"
+				v-if="mappingMethod === 'rules_in_n8n'"
 				ref="roleMappingRuleEditorRef"
-				@remove-mapping="userRoleProvisioning = 'disabled'"
+				:show-project-rules="roleAssignment === 'instance_and_project'"
 			/>
 			<ConfirmProvisioningDialog
 				v-model="showUserRoleProvisioningDialog"
-				:new-provisioning-setting="userRoleProvisioning"
+				:transition-type="roleAssignmentTransition"
+				:show-project-roles-csv="storedHasProjectRoles || roleAssignment === 'instance_and_project'"
 				auth-protocol="oidc"
 				@confirm-provisioning="onOidcSettingsSave(true)"
-				@cancel="showUserRoleProvisioningDialog = false"
+				@cancel="
+					revertRoleAssignment();
+					showUserRoleProvisioningDialog = false;
+				"
 			/>
 			<div :class="$style.group">
 				<label>Authentication Context Class Reference</label>
 				<N8nInput
 					:model-value="authenticationContextClassReference"
 					type="textarea"
+					:disabled="isOverrideActive"
 					data-test-id="oidc-authentication-context-class-reference"
 					placeholder="mfa, phrh, pwd"
 					@update:model-value="(v: string) => (authenticationContextClassReference = v)"
@@ -316,7 +336,7 @@ onMounted(async () => {
 			</div>
 		</div>
 		<div :class="$style.card">
-			<div :class="$style.settingsItem" style="border-bottom: none">
+			<div :class="[$style.settingsItem, $style.settingsItemNoBorder]">
 				<div :class="$style.settingsItemLabel">
 					<label>Single sign-on (SSO)</label>
 					<small>Allow users to sign in through your identity provider</small>
@@ -324,7 +344,9 @@ onMounted(async () => {
 				<div :class="$style.settingsItemControl">
 					<N8nSelect
 						:model-value="ssoStore.isOidcLoginEnabled ? 'enabled' : 'disabled'"
+						size="medium"
 						data-test-id="sso-oidc-toggle"
+						:disabled="isOverrideActive"
 						@update:model-value="ssoStore.isOidcLoginEnabled = $event === 'enabled'"
 					>
 						<template #prefix>
@@ -339,6 +361,7 @@ onMounted(async () => {
 
 		<div :class="$style.buttons">
 			<N8nButton
+				v-if="!isOverrideActive"
 				data-test-id="sso-oidc-save"
 				size="large"
 				:loading="savingForm"

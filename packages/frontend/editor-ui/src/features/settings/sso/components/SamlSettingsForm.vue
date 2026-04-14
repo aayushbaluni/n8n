@@ -68,10 +68,14 @@ const entityId = ref();
 const showUserRoleProvisioningDialog = ref(false);
 
 const {
+	roleAssignment,
+	mappingMethod,
 	formValue: userRoleProvisioning,
 	isUserRoleProvisioningChanged,
 	saveProvisioningConfig,
-	shouldPromptUserToConfirmUserRoleProvisioningChange,
+	roleAssignmentTransition,
+	storedHasProjectRoles,
+	revertRoleAssignment,
 } = useUserRoleProvisioningForm(SupportedProtocols.SAML);
 
 async function loadSamlConfig() {
@@ -210,13 +214,7 @@ const onSave = async (provisioningChangesConfirmed: boolean = false) => {
 			}
 		}
 
-		if (
-			!provisioningChangesConfirmed &&
-			shouldPromptUserToConfirmUserRoleProvisioningChange({
-				currentLoginEnabled: !!ssoStore.isSamlLoginEnabled,
-				loginEnabledFormValue: samlLoginEnabled.value,
-			})
-		) {
+		if (!provisioningChangesConfirmed && roleAssignmentTransition.value !== 'none') {
 			showUserRoleProvisioningDialog.value = true;
 			return;
 		}
@@ -255,6 +253,10 @@ const onSave = async (provisioningChangesConfirmed: boolean = false) => {
 
 		await getSamlConfig();
 		sendTrackingEvent(configResponse);
+		toast.showMessage({
+			title: i18n.baseText('settings.sso.settings.save.success'),
+			type: 'success',
+		});
 	} catch (error) {
 		toast.showError(error, i18n.baseText('settings.sso.settings.save.error'));
 		return;
@@ -308,8 +310,7 @@ onMounted(async () => {
 </script>
 <template>
 	<div>
-		<!-- Card 1: SSO Configuration -->
-		<div :class="$style.card">
+		<div :class="[$style.card, $style.firstCard]">
 			<slot name="protocol-select" />
 			<div :class="$style.settingsItem">
 				<div :class="$style.settingsItemLabel">
@@ -386,24 +387,31 @@ onMounted(async () => {
 			</div>
 		</div>
 
-		<!-- Card 2: Role Mapping -->
 		<div :class="$style.card">
-			<UserRoleProvisioningDropdown v-model="userRoleProvisioning" auth-protocol="saml" />
+			<UserRoleProvisioningDropdown
+				v-model:role-assignment="roleAssignment"
+				v-model:mapping-method="mappingMethod"
+				v-model:legacy-value="userRoleProvisioning"
+				auth-protocol="saml"
+			/>
 			<RoleMappingRuleEditor
-				v-if="userRoleProvisioning === 'expression_based'"
+				v-if="mappingMethod === 'rules_in_n8n'"
 				ref="roleMappingRuleEditorRef"
-				@remove-mapping="userRoleProvisioning = 'disabled'"
+				:show-project-rules="roleAssignment === 'instance_and_project'"
 			/>
 			<ConfirmProvisioningDialog
 				v-model="showUserRoleProvisioningDialog"
-				:new-provisioning-setting="userRoleProvisioning"
+				:transition-type="roleAssignmentTransition"
+				:show-project-roles-csv="storedHasProjectRoles || roleAssignment === 'instance_and_project'"
 				auth-protocol="saml"
 				@confirm-provisioning="onSave(true)"
-				@cancel="showUserRoleProvisioningDialog = false"
+				@cancel="
+					revertRoleAssignment();
+					showUserRoleProvisioningDialog = false;
+				"
 			/>
 		</div>
 
-		<!-- Card 3: SSO Toggle -->
 		<div :class="$style.card">
 			<div :class="[$style.settingsItem, $style.settingsItemNoBorder]">
 				<div :class="$style.settingsItemLabel">
@@ -413,6 +421,7 @@ onMounted(async () => {
 				<div :class="$style.settingsItemControl">
 					<N8nSelect
 						:model-value="samlLoginEnabled ? 'enabled' : 'disabled'"
+						size="medium"
 						data-test-id="sso-toggle"
 						@update:model-value="samlLoginEnabled = $event === 'enabled'"
 					>
